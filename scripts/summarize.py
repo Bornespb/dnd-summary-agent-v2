@@ -27,6 +27,7 @@ from common import (
     load_glossary,
     parse_json_lenient,
     render_prompt,
+    sorted_by_mtime,
 )
 
 
@@ -79,7 +80,7 @@ def main() -> int:
     args = ap.parse_args()
 
     session_dir = args.session_dir.resolve()
-    corrected_files = sorted(session_dir.glob("corrected_*.txt"))
+    corrected_files = sorted_by_mtime(session_dir.glob("corrected_*.txt"))
     if not corrected_files:
         print(f"В {session_dir} нет corrected_*.txt — сначала запусти correct.py", file=sys.stderr)
         return 1

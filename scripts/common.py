@@ -142,13 +142,23 @@ def chunk_text(text: str, max_chars: int = 12000) -> list[str]:
     return chunks
 
 
+def sorted_by_mtime(paths) -> list[Path]:
+    """Сортировка по mtime — отражает порядок записи (хронологию сессии).
+
+    Имена файлов типа «Dh27_06», «Dh27_06-2», «Dh_27_06-3» сортируются по алфавиту
+    НЕВЕРНО (часть 2 раньше части 1). mtime же всегда растёт по мере записи.
+    """
+    return sorted(paths, key=lambda p: p.stat().st_mtime)
+
+
 def discover_audio(session_dir: Path) -> list[Path]:
-    """Все аудиофайлы в папке сессии (без скрытых)."""
-    return sorted(
+    """Все аудиофайлы в папке сессии (без скрытых), в хронологическом порядке записи."""
+    files = [
         p
         for p in session_dir.iterdir()
         if p.is_file() and p.suffix.lower() in AUDIO_EXTS and not p.name.startswith(".")
-    )
+    ]
+    return sorted_by_mtime(files)
 
 
 def load_speaker_mapping(session_dir: Path) -> dict | None:
