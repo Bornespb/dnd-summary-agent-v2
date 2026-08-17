@@ -49,6 +49,9 @@ def main() -> int:
     for rf in raw_files:
         out_name = rf.name.replace("raw_", "corrected_", 1)
         out_path = session_dir / out_name
+        if out_path.exists():
+            print(f"[correct] {out_name} уже есть — пропускаю", file=sys.stderr)
+            continue
         print(f"[correct] {rf.name} → {out_name}", file=sys.stderr)
         text = rf.read_text(encoding="utf-8")
         out_path.write_text(correct_text(text, glossary) + "\n", encoding="utf-8")

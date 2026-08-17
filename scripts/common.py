@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -58,9 +59,16 @@ def deepseek_chat(
     temperature: float = 0.2,
     max_tokens: int = 8192,
     json_mode: bool = False,
+    max_retries: int = 5,
 ) -> str:
-    """Один вызов DeepSeek (OpenAI-совместимый API). Возвращает текст ответа."""
+    """Один вызов DeepSeek (OpenAI-совместимый API) с повторами при сетевых сбоях.
+
+    В регионе с DPI SSL-соединение к API периодически рвётся (SSLEOFError),
+    поэтому повторяем с экспоненциальной задержкой на сетевые сбои и 5xx.
+    4xx (авторизация и т.п.) не повторяем.
+    """
     import requests  # ленивый импорт: build_prompt/transcribe работают без сети
+    import time
 
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
@@ -68,6 +76,7 @@ def deepseek_chat(
             "DEEPSEEK_API_KEY не задан — добавь его в .env (см. .env.example) "
             "или экспортируй переменную окружения."
         )
+    url = f"{os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com')}/chat/completions"
     payload = {
         "model": os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"),
         "messages": [{"role": "user", "content": prompt}],
@@ -77,14 +86,36 @@ def deepseek_chat(
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
-    resp = requests.post(
-        f"{os.environ.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com')}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json=payload,
-        timeout=600,
-    )
-    resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"]
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=600)
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"]
+        except requests.exceptions.HTTPError as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status is not None and status >= 500:
+                last_err = e  # 5xx — ретраим
+            else:
+                raise  # 4xx — не ретраим
+        except (
+            requests.exceptions.SSLError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+        ) as e:
+            last_err = e  # сетевые сбои — ретраим
+
+        if attempt < max_retries - 1:
+            wait = 2 ** attempt  # 1, 2, 4, 8, 16 с
+            print(
+                f"  [deepseek] сбой ({type(last_err).__name__}), повтор через {wait}с…",
+                file=sys.stderr,
+            )
+            time.sleep(wait)
+
+    raise last_err if last_err is not None else RuntimeError("deepseek_chat: исчерпаны повторы")
 
 
 def parse_json_lenient(text: str):
