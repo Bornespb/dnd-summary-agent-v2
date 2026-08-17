@@ -51,7 +51,7 @@ cp .env.example .env
 ```
 
 Для диаризации pyannote требуется HuggingFace-токен **и** принятие лицензии модели
-(по умолчанию `pyannote/speaker-diarization-community-1`) на huggingface.co.
+(по умолчанию `pyannote/speaker-diarization-3.1`) на huggingface.co.
 Либо `pip install -U "huggingface_hub[cli]"` и `huggingface-cli login`.
 
 ## Использование

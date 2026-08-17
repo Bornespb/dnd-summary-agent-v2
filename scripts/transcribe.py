@@ -185,7 +185,7 @@ def main() -> int:
                     help="int8 быстрее, float32 точнее")
     ap.add_argument("--min-speakers", type=int, default=6)
     ap.add_argument("--max-speakers", type=int, default=8)
-    ap.add_argument("--diarize-model", default="pyannote/speaker-diarization-community-1",
+    ap.add_argument("--diarize-model", default="pyannote/speaker-diarization-3.1",
                     help="модель диаризации pyannote")
     ap.add_argument("--hf-token", default="", help="HuggingFace-токен (или HF_TOKEN в .env)")
     ap.add_argument("--low-conf", type=float, default=LOW_CONF_THRESHOLD,
