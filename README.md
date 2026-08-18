@@ -14,6 +14,7 @@
 ```
 campaign/
   glossary.yaml            # имена PC/NPC, локации, предметы, заклинания + ASR-алиасы
+  wiki_glossary.yaml       # авто-импорт NPC/локаций из вики (генерируется scrape_wiki.py)
   speakers.yaml            # (пример) маппинг SPEAKER_XX → имя
   initial_prompt.example.txt
 prompts/
@@ -30,6 +31,7 @@ scripts/
   summarize.py             # extract → summarize → merge → validate
   build_prompt.py          # собрать initial_prompt из глоссария
   extract_names.py         # кандидаты в имена из готовых транскриптов
+  scrape_wiki.py           # импорт NPC/локаций из вики → campaign/wiki_glossary.yaml
   common.py                # общие утилиты
 ```
 
@@ -103,6 +105,21 @@ python scripts/summarize.py  27_06_26        # corrected → summary.txt + valid
 python scripts/extract_names.py "/Users/Bornespb/Documents/Друконий кусь" \
     --glossary campaign/glossary.yaml --output candidates.txt
 ```
+
+## Глоссарий из вики кампании
+
+Вики кампании (https://dragonheist.eliriand.ru/ru/npcs) — truth source для NPC и
+локаций. Скрипт тянет список NPC и досье каждого, генерирует
+`campaign/wiki_glossary.yaml` (русское имя + английский alias + заметка).
+
+```bash
+python scripts/scrape_wiki.py
+```
+
+`load_glossary()` мержит вики с ручным `glossary.yaml`: ручной приоритетнее, aliases
+объединяются. Вики-файл не редактируй вручную — он перезаписывается скриптом; ручные
+правки и ASR-алиасы вноси в `glossary.yaml`. В `initial_prompt` для Whisper идёт
+только ручной глоссарий (вики слишком объёмен и был бы шумом на этапе распознавания).
 
 ## Реалистичные ожидания
 

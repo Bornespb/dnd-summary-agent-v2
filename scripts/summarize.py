@@ -51,9 +51,13 @@ def extract_facts(text: str, glossary: dict) -> dict:
     return parse_json_lenient(raw)
 
 
-def summarize_part(text: str, part_number: int, total_parts: int) -> str:
+def summarize_part(text: str, part_number: int, total_parts: int, glossary: dict) -> str:
     prompt = render_prompt(
-        "summarize-part.md", TRANSCRIPT=text, PART_NUMBER=part_number, TOTAL_PARTS=total_parts
+        "summarize-part.md",
+        GLOSSARY_YAML=glossary_to_text(glossary),
+        TRANSCRIPT=text,
+        PART_NUMBER=part_number,
+        TOTAL_PARTS=total_parts,
     )
     return deepseek_chat(prompt, temperature=0.2).strip()
 
@@ -102,7 +106,7 @@ def main() -> int:
         )
 
         print(f"[summarize] {cf.name} (часть {i}/{total})…", file=sys.stderr)
-        part = summarize_part(text, i, total)
+        part = summarize_part(text, i, total, glossary)
         summaries.append(part)
         (session_dir / f"summary_part_{i}.md").write_text(part + "\n", encoding="utf-8")
 

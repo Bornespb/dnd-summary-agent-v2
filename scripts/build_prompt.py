@@ -18,7 +18,7 @@ def main() -> int:
     ap.add_argument("-o", "--output", default="campaign/initial_prompt.txt")
     args = ap.parse_args()
 
-    prompt = build_initial_prompt(load_glossary())
+    prompt = build_initial_prompt(load_glossary(include_wiki=False))
     out = Path(args.output)
     out.write_text(prompt + "\n", encoding="utf-8")
     print(f"initial_prompt ({len(prompt)} симв.) → {out}")

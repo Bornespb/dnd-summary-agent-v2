@@ -18,6 +18,7 @@ CAMPAIGN_DIR = REPO_ROOT / "campaign"
 PROMPTS_DIR = REPO_ROOT / "prompts"
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 GLOSSARY_PATH = CAMPAIGN_DIR / "glossary.yaml"
+WIKI_GLOSSARY_PATH = CAMPAIGN_DIR / "wiki_glossary.yaml"
 
 AUDIO_EXTS = {".m4a", ".mp3", ".wav", ".mp4", ".flac", ".ogg", ".aac", ".m4b", ".opus"}
 
@@ -35,9 +36,53 @@ def load_dotenv(path: Path | None = None) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def load_glossary(path: Path | None = None) -> dict:
+def load_glossary(path: Path | None = None, include_wiki: bool = True) -> dict:
+    """Глоссарий: ручной glossary.yaml + вики-импорт (wiki_glossary.yaml).
+
+    Вики — truth source кампании (генерируется scripts/scrape_wiki.py).
+    Ручной glossary.yaml при совпадении имени приоритетнее, aliases из обоих
+    источников объединяются. include_wiki=False — только ручной (для короткого
+    initial_prompt у Whisper).
+    """
     with open(path or GLOSSARY_PATH, encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        glossary = yaml.safe_load(f) or {}
+    if include_wiki and path is None and WIKI_GLOSSARY_PATH.exists():
+        with open(WIKI_GLOSSARY_PATH, encoding="utf-8") as f:
+            wiki = yaml.safe_load(f) or {}
+        glossary = merge_glossary(glossary, wiki)
+    return glossary
+
+
+def merge_glossary(manual: dict, wiki: dict) -> dict:
+    """Слить вики-глоссарий с ручным: ручной приоритетнее, aliases объединяются."""
+    sections = list(dict.fromkeys([*manual.keys(), *[k for k in wiki.keys() if k != "_meta"]]))
+    merged: dict = {}
+    for section in sections:
+        manual_entries = manual.get(section) if isinstance(manual.get(section), list) else []
+        wiki_entries = wiki.get(section) if isinstance(wiki.get(section), list) else []
+        by_name: dict[str, dict] = {}
+        order: list[str] = []
+        for entry in [*wiki_entries, *manual_entries]:  # ручной поверх вики
+            if not (isinstance(entry, dict) and entry.get("name")):
+                continue
+            name = entry["name"]
+            if name in by_name:
+                cur = by_name[name]
+                aliases: list = []
+                for a in [*(entry.get("aliases") or []), *(cur.get("aliases") or [])]:
+                    if a not in aliases:
+                        aliases.append(a)
+                cur["aliases"] = aliases
+                if entry.get("note"):
+                    cur["note"] = entry["note"]
+                for k, v in entry.items():
+                    if k not in ("name", "aliases", "note") and k not in cur:
+                        cur[k] = v
+            else:
+                by_name[name] = dict(entry)
+                order.append(name)
+        merged[section] = [by_name[n] for n in order]
+    return merged
 
 
 def glossary_to_text(glossary: dict) -> str:
