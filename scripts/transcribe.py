@@ -129,7 +129,7 @@ def assign_speakers(words: list[dict], turns: list[dict]) -> list[dict]:
 
 
 def process_audio(audio_path: Path, session_dir: Path, args) -> None:
-    glossary = load_glossary()
+    glossary = load_glossary(include_wiki=False)  # короткий промпт для whisper (без вики-NPC)
     initial_prompt = build_initial_prompt(glossary)
     mapping = load_speaker_mapping(session_dir)
 

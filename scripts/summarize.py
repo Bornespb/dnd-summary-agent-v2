@@ -22,12 +22,13 @@ import sys
 from pathlib import Path
 
 from common import (
+    chunk_text,
     deepseek_chat,
     glossary_to_text,
     load_glossary,
     parse_json_lenient,
     render_prompt,
-    sorted_by_mtime,
+    sorted_naturally,
 )
 
 
@@ -46,16 +47,41 @@ def merge_facts(facts_list: list[dict]) -> dict:
 
 
 def extract_facts(text: str, glossary: dict) -> dict:
-    prompt = render_prompt("extract.md", GLOSSARY_YAML=glossary_to_text(glossary), TRANSCRIPT=text)
-    raw = deepseek_chat(prompt, temperature=0.0, json_mode=True)
-    return parse_json_lenient(raw)
+    """Извлекает факты из транскрипта, разбивая длинный текст на чанки.
+
+    DeepSeek (deepseek-chat) ограничивает вывод 8K токенов: на крупной части
+    сессии extraction-JSON обрезается и не парсится (плотный бой с бросками
+    даёт >8K токенов вывода на ~50K симв. входа). Бьём вход на ~25K симв.,
+    извлекаем по чанкам и склеиваем через merge_facts.
+    """
+    facts_list: list[dict] = []
+    for ch in chunk_text(text, max_chars=25000):
+        prompt = render_prompt("extract.md", GLOSSARY_YAML=glossary_to_text(glossary), TRANSCRIPT=ch)
+        parsed = None
+        for attempt in range(3):
+            # temperature=0 детерминирована — ретрай того же даст тот же битый JSON.
+            # На повторах повышаем температуру, чтобы модель выдала другой (валидный) ответ.
+            temp = (0.0, 0.3, 0.6)[attempt]
+            raw = deepseek_chat(prompt, temperature=temp, json_mode=True)
+            try:
+                parsed = parse_json_lenient(raw)
+                break
+            except ValueError:
+                print(f"  [extract] JSON не разобрался (попытка {attempt + 1}/3, temp={temp}), повтор…", file=sys.stderr)
+                if attempt == 2:
+                    print(f"  [extract] сырой ответ (первые 400 симв.): {raw[:400]!r}", file=sys.stderr)
+        if parsed is None:
+            raise ValueError("extract: не удалось получить валидный JSON после 3 попыток")
+        facts_list.append(parsed)
+    return merge_facts(facts_list)
 
 
-def summarize_part(text: str, part_number: int, total_parts: int, glossary: dict) -> str:
+def summarize_part(facts: dict, part_number: int, total_parts: int, glossary: dict) -> str:
+    """Конспект части строго из извлечённых фактов (заземление против галлюцинаций)."""
     prompt = render_prompt(
         "summarize-part.md",
         GLOSSARY_YAML=glossary_to_text(glossary),
-        TRANSCRIPT=text,
+        FACTS_JSON=json.dumps(facts, ensure_ascii=False, indent=2),
         PART_NUMBER=part_number,
         TOTAL_PARTS=total_parts,
     )
@@ -84,7 +110,7 @@ def main() -> int:
     args = ap.parse_args()
 
     session_dir = args.session_dir.resolve()
-    corrected_files = sorted_by_mtime(session_dir.glob("corrected_*.txt"))
+    corrected_files = sorted_naturally(session_dir.glob("corrected_*.txt"))
     if not corrected_files:
         print(f"В {session_dir} нет corrected_*.txt — сначала запусти correct.py", file=sys.stderr)
         return 1
@@ -106,7 +132,7 @@ def main() -> int:
         )
 
         print(f"[summarize] {cf.name} (часть {i}/{total})…", file=sys.stderr)
-        part = summarize_part(text, i, total, glossary)
+        part = summarize_part(facts, i, total, glossary)
         summaries.append(part)
         (session_dir / f"summary_part_{i}.md").write_text(part + "\n", encoding="utf-8")
 

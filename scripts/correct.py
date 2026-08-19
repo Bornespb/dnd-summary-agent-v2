@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from common import chunk_text, deepseek_chat, glossary_to_text, load_glossary, render_prompt, sorted_by_mtime
+from common import chunk_text, deepseek_chat, glossary_to_text, load_glossary, render_prompt, sorted_naturally
 
 
 def correct_text(text: str, glossary: dict) -> str:
@@ -40,7 +40,7 @@ def main() -> int:
     args = ap.parse_args()
 
     session_dir = args.session_dir.resolve()
-    raw_files = sorted_by_mtime(session_dir.glob("raw_*.txt"))
+    raw_files = sorted_naturally(session_dir.glob("raw_*.txt"))
     if not raw_files:
         print(f"В {session_dir} нет raw_*.txt — сначала запусти transcribe.py", file=sys.stderr)
         return 1

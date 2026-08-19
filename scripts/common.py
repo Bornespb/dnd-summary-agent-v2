@@ -218,23 +218,32 @@ def chunk_text(text: str, max_chars: int = 12000) -> list[str]:
     return chunks
 
 
-def sorted_by_mtime(paths) -> list[Path]:
-    """Сортировка по mtime — отражает порядок записи (хронологию сессии).
+def natural_key(path) -> tuple:
+    """Ключ natural-sort по числовой последовательности в имени файла.
 
-    Имена файлов типа «Dh27_06», «Dh27_06-2», «Dh_27_06-3» сортируются по алфавиту
-    НЕВЕРНО (часть 2 раньше части 1). mtime же всегда растёт по мере записи.
+    Надёжнее mtime: при копировании/экспорте mtime и creation_time меняются и не
+    отражают порядок записи (см. 23_05_26, где mtime «48» раньше «47», хотя по
+    содержанию «47» — первая часть). Числа в имени — стабильный сигнал:
+      «Новая запись 47» < «Новая запись 48»
+      «Dh27_06» < «Dh27_06-2» < «Dh_27_06-3»
+      «Dh_13_06» < «Dh13_06_2»
     """
-    return sorted(paths, key=lambda p: p.stat().st_mtime)
+    nums = tuple(int(n) for n in re.findall(r"\d+", Path(path).stem))
+    return (nums, Path(path).stem)
+
+
+def sorted_naturally(paths) -> list[Path]:
+    return sorted(paths, key=natural_key)
 
 
 def discover_audio(session_dir: Path) -> list[Path]:
-    """Все аудиофайлы в папке сессии (без скрытых), в хронологическом порядке записи."""
+    """Все аудиофайлы в папке сессии (без скрытых), в порядке частей (natural-sort)."""
     files = [
         p
         for p in session_dir.iterdir()
         if p.is_file() and p.suffix.lower() in AUDIO_EXTS and not p.name.startswith(".")
     ]
-    return sorted_by_mtime(files)
+    return sorted_naturally(files)
 
 
 def load_speaker_mapping(session_dir: Path) -> dict | None:
