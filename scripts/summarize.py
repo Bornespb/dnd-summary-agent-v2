@@ -107,31 +107,47 @@ def validate(summary: str, facts: dict, glossary: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Суммаризация сессии (extract → summarize → merge → validate)")
     ap.add_argument("session_dir", type=Path)
+    ap.add_argument("--extract-only", action="store_true",
+                    help="только извлечь факты из corrected_*.txt → facts_*.json (гейт фактов)")
+    ap.add_argument("--summarize-only", action="store_true",
+                    help="суммаризовать из готовых facts_*.json (после проверки фактов человеком)")
     args = ap.parse_args()
 
     session_dir = args.session_dir.resolve()
-    corrected_files = sorted_naturally(session_dir.glob("corrected_*.txt"))
-    if not corrected_files:
-        print(f"В {session_dir} нет corrected_*.txt — сначала запусти correct.py", file=sys.stderr)
+    glossary = load_glossary()
+
+    # --- Этап extract ---
+    if not args.summarize_only:
+        corrected_files = sorted_naturally(session_dir.glob("corrected_*.txt"))
+        if not corrected_files:
+            print(f"В {session_dir} нет corrected_*.txt — сначала запусти correct.py", file=sys.stderr)
+            return 1
+        facts_list: list[dict] = []
+        for cf in corrected_files:
+            text = cf.read_text(encoding="utf-8")
+            print(f"[extract] {cf.name}…", file=sys.stderr)
+            facts = extract_facts(text, glossary)
+            facts_list.append(facts)
+            stem = cf.stem.replace("corrected_", "", 1)
+            (session_dir / f"facts_{stem}.json").write_text(
+                json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        if args.extract_only:
+            print(f"Факты извлечены в facts_*.json. Проверь их через fact_review.py, "
+                  f"затем: summarize.py {session_dir} --summarize-only", file=sys.stderr)
+            return 0
+
+    # --- Этап summarize (+ merge + validate) ---
+    fact_files = sorted_naturally(session_dir.glob("facts_*.json"))
+    if not fact_files:
+        print(f"В {session_dir} нет facts_*.json — сначала запусти --extract-only", file=sys.stderr)
         return 1
 
-    glossary = load_glossary()
-    total = len(corrected_files)
-
-    facts_list: list[dict] = []
+    total = len(fact_files)
+    facts_list = [json.loads(f.read_text(encoding="utf-8")) for f in fact_files]
     summaries: list[str] = []
-    for i, cf in enumerate(corrected_files, 1):
-        text = cf.read_text(encoding="utf-8")
-
-        print(f"[extract] {cf.name}…", file=sys.stderr)
-        facts = extract_facts(text, glossary)
-        facts_list.append(facts)
-        stem = cf.stem.replace("corrected_", "", 1)
-        (session_dir / f"facts_{stem}.json").write_text(
-            json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-        print(f"[summarize] {cf.name} (часть {i}/{total})…", file=sys.stderr)
+    for i, facts in enumerate(facts_list, 1):
+        print(f"[summarize] часть {i}/{total}…", file=sys.stderr)
         part = summarize_part(facts, i, total, glossary)
         summaries.append(part)
         (session_dir / f"summary_part_{i}.md").write_text(part + "\n", encoding="utf-8")

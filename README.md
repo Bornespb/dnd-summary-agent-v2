@@ -28,7 +28,9 @@ scripts/
   pipeline.py              # оркестратор: transcribe → correct → summarize
   transcribe.py            # faster-whisper + pyannote-диаризация
   correct.py               # LLM-коррекция
-  summarize.py             # extract → summarize → merge → validate
+  summarize.py             # extract → summarize → merge → validate (--extract-only / --summarize-only)
+  relabel.py               # SPEAKER_XX → имена по speakers.yaml БЕЗ повторной транскрипции (гейт 1)
+  fact_review.py           # приоритизированный лист проверки фактов (гейт 2)
   build_prompt.py          # собрать initial_prompt из глоссария
   extract_names.py         # кандидаты в имена из готовых транскриптов
   scrape_wiki.py           # импорт NPC/локаций из вики → campaign/wiki_glossary.yaml
@@ -64,7 +66,7 @@ cp .env.example .env
 ./scripts/pipeline.sh /Users/Bornespb/Documents/Друконий кусь/27_06_26
 ```
 
-Или по шагам:
+Или по шагам (полный автопрогон):
 
 ```bash
 python scripts/transcribe.py 27_06_26        # аудио → raw_*.txt (+ review_*.txt)
@@ -72,7 +74,21 @@ python scripts/correct.py    27_06_26        # raw → corrected_*.txt
 python scripts/summarize.py  27_06_26        # corrected → summary.txt + validation_report.txt
 ```
 
+Или по шагам с гейтами (см. «Рабочий процесс сессии»):
+
+```bash
+python scripts/transcribe.py 27_06_26                 # транскрипция + диаризация
+python scripts/relabel.py    27_06_26                 # гейт 1: имена спикеров из speakers.yaml
+python scripts/correct.py    27_06_26                 # коррекция имён
+python scripts/summarize.py  27_06_26 --extract-only  # гейт 2: факты с источниками
+python scripts/fact_review.py 27_06_26                # лист проверки фактов
+# ... человек правит facts_*.json ...
+python scripts/summarize.py  27_06_26 --summarize-only  # суммаризация из проверенных фактов
+```
+
 Флаги транскрипции: `--model large-v3 --min-speakers 6 --max-speakers 8 --no-diarize --compute-type int8`.
+`transcribe.py` НЕ читает HF_TOKEN из окружения — передавай явно: `--hf-token "$HF_TOKEN"`
+(или положи сохранённый токен `huggingface-cli login`).
 
 ## Выход сессии
 
@@ -83,21 +99,49 @@ python scripts/summarize.py  27_06_26        # corrected → summary.txt + valid
   review_*.txt           # сегменты с низкой уверенностью — переслушать точечно
   corrected_*.txt        # после LLM-коррекции имён
   facts_*.json           # извлечённые факты с источниками
+  facts_review.txt       # лист проверки фактов (гейт 2)
   summary_part_N.md      # конспект каждой части
   summary.txt            # финальный конспект
   validation_report.txt  # ошибки имён / галлюцинации / пропуски
   speakers.yaml          # (опционально) маппинг SPEAKER_XX → имя
 ```
 
-## Рабочий процесс сессии
+## Рабочий процесс сессии (гейты)
 
-1. В начале записи — 30-секундная калибровка: каждый игрок называет своего персонажа.
-2. Запусти `pipeline.sh`.
-3. Открой `review_*.txt` и переслушай только помеченные фрагменты.
-4. Заполни `speakers.yaml` в папке сессии (`SPEAKER_00: Мастер`, …), перезапусти
-   `transcribe.py` — имена подставятся. Неопознанные спикеры → «Игрок».
-5. Прочитай `validation_report.txt` и поправь summary вручную.
-6. Новые NPC/предметы/локации добавь в `campaign/glossary.yaml` (с ASR-алиасами).
+Человек участвует только там, где нужен. Цель — минимум правок и переслушиваний:
+факты проверяются по цитатам-источникам, а не переслушиванием аудио; правка факта
+автоматически чинит итоговое саммари (оно строится строго из фактов).
+
+Гейт 0 — подготовка (до прогона, ~5–10 мин):
+- В начале записи — 30-секундная калибровка: каждый игрок называет своего персонажа.
+- Добавь в `campaign/glossary.yaml` ожидаемых NPC/локации/предметы (с ASR-алиасами).
+
+[АВТО] Транскрипция + диаризация: `transcribe.py` → `raw_*.txt` + `review_*.txt`.
+
+Гейт 1 — спикеры (~5–10 мин):
+- Открой `review_*.txt` — переслушай только помеченные фрагменты, поправь опечатки.
+- Заполни `speakers.yaml` (`SPEAKER_03: Тиаго`, …).
+- `python scripts/relabel.py <сессия>` — имена подставятся БЕЗ повторной транскрипции
+  (исходник с SPEAKER_XX сохраняется в `raw_*.txt.orig`; повторный запуск с исправленным
+  маппингом пере-мапит заново).
+
+[АВТО] Коррекция: `correct.py` → `corrected_*.txt`.
+[АВТО] Извлечение фактов: `summarize.py <сессия> --extract-only` → `facts_*.json`.
+
+Гейт 2 — факты (~10–20 мин, главная точка проверки):
+- `python scripts/fact_review.py <сессия>` → `facts_review.txt`:
+  [НЕИЗВЕСТНО]-имена, противоречия (статусы/владельцы), кандидаты в глоссарий,
+  цитаты из низкоуверенных сегментов.
+- Поправь `facts_*.json` (правки фактов сами дойдут до итогового конспекта).
+
+[АВТО] Суммаризация: `summarize.py <сессия> --summarize-only` → `summary.txt` + `validation_report.txt`.
+
+Гейт 3 — финал (~2–5 мин):
+- Прочитай `summary.txt`, поправь стиль/мелочи.
+- Новые NPC/предметы/локации добавь в `campaign/glossary.yaml` (с ASR-алиасами) —
+  следующая сессия распознает их точнее.
+
+Полный автопрогон без гейтов (для быстрого результата): `./scripts/pipeline.sh <сессия>`.
 
 ## Поддержание глоссария
 
