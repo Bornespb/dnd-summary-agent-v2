@@ -6,7 +6,7 @@
   → merge (склейка частей) → validate (проверка имён и галлюцинаций)
 
 Выход:
-  facts_<имя>.json      — извлечённые факты с обязательными источниками
+  facts_<имя>.json      — извлечённые факты с источниками и таймкодами [HH:MM:SS]
   summary_part_N.md     — конспект каждой части
   summary.txt           — финальный склеенный конспект
   validation_report.txt — отчёт валидации (ошибки имён / галлюцинации / пропуски)
@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from common import (
@@ -44,6 +46,97 @@ def merge_facts(facts_list: list[dict]) -> dict:
             elif key not in merged:
                 merged[key] = val
     return merged
+
+
+# --- Привязка таймкодов к цитатам-источникам ------------------------------
+
+TS_PREFIX_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s*")
+TS_LINE_RE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$")
+TS_WORD_RE = re.compile(r"[а-яёa-z0-9]+")
+TS_QUOTE_KEYS = ("source", "quote")
+
+
+def _ts_index(text: str) -> list[tuple[str, str]]:
+    """Строки транскрипта: [(таймкод, тело строки 'Имя: текст')]."""
+    index: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        m = TS_LINE_RE.match(line.strip())
+        if m:
+            index.append((m.group(1), m.group(2).strip()))
+    return index
+
+
+def _ts_words(s: str) -> set[str]:
+    """Значимые слова (>=3 букв/цифр) для сопоставления цитат."""
+    return {w for w in TS_WORD_RE.findall(s.lower()) if len(w) >= 3}
+
+
+def _find_quote_ts(quote: str, index: list[tuple[str, str]], window: int = 3) -> str | None:
+    """Ищет строку(и) транскрипта, лучше всего покрывающие цитату, и возвращает таймкод.
+
+    Окно до `window` подряд идущих строк — для цитат, переходящих через строки.
+    """
+    qwords = _ts_words(quote)
+    if len(qwords) < 2:
+        return None
+    best_cov = 0.0
+    best: tuple[int, int] | None = None  # (ширина окна, индекс строки)
+    for i in range(len(index)):
+        for w in range(1, window + 1):
+            if i + w > len(index):
+                break
+            body = " ".join(t for _, t in index[i:i + w])
+            line_words = _ts_words(body)
+            if not line_words:
+                continue
+            matched = len(qwords & line_words)
+            cov = matched / len(qwords)
+            if matched < 2 or cov < 0.5:
+                continue
+            if cov > best_cov + 1e-9 or (abs(cov - best_cov) <= 1e-9 and best is not None and (w, i) < best):
+                best_cov = cov
+                best = (w, i)
+    if best is None:
+        return None
+    return index[best[1]][0]
+
+
+def _walk_entries(node) -> Iterator[dict]:
+    """Рекурсивно обходит JSON фактов, отдавая каждый dict."""
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk_entries(v)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk_entries(item)
+
+
+def attach_timestamps(facts: dict, transcript: str, fallback: str | None = None) -> int:
+    """Добавляет '[HH:MM:SS] ' к цитатам (source/quote) в фактах по таймкодам транскрипта.
+
+    Таймкод берётся из самого транскрипта (детерминированно), а не со слов модели —
+    это исключает выдуманные метки времени. Цитаты, которым не нашлось совпадения,
+    остаются без изменений. `fallback` — запасной транскрипт (например raw_*.txt),
+    если в основном нет строк с таймкодами.
+    """
+    index = _ts_index(transcript)
+    fb_index = _ts_index(fallback) if fallback else []
+    if not index and not fb_index:
+        return 0
+    attached = 0
+    for entry in _walk_entries(facts):
+        for key in TS_QUOTE_KEYS:
+            quote = entry.get(key)
+            if not isinstance(quote, str) or not quote or TS_PREFIX_RE.match(quote):
+                continue
+            ts = _find_quote_ts(quote, index)
+            if ts is None and fb_index:
+                ts = _find_quote_ts(quote, fb_index)
+            if ts:
+                entry[key] = f"[{ts}] {quote}"
+                attached += 1
+    return attached
 
 
 def extract_facts(text: str, glossary: dict) -> dict:
@@ -127,6 +220,10 @@ def main() -> int:
             text = cf.read_text(encoding="utf-8")
             print(f"[extract] {cf.name}…", file=sys.stderr)
             facts = extract_facts(text, glossary)
+            raw_path = session_dir / cf.name.replace("corrected_", "raw_", 1)
+            fallback = raw_path.read_text(encoding="utf-8") if raw_path.exists() else None
+            attached = attach_timestamps(facts, text, fallback)
+            print(f"  [extract] таймкоды привязаны к {attached} цитатам", file=sys.stderr)
             facts_list.append(facts)
             stem = cf.stem.replace("corrected_", "", 1)
             (session_dir / f"facts_{stem}.json").write_text(

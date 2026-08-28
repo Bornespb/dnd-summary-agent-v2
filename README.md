@@ -80,7 +80,7 @@ python scripts/summarize.py  27_06_26        # corrected → summary.txt + valid
 python scripts/transcribe.py 27_06_26                 # транскрипция + диаризация
 python scripts/relabel.py    27_06_26                 # гейт 1: имена спикеров из speakers.yaml
 python scripts/correct.py    27_06_26                 # коррекция имён
-python scripts/summarize.py  27_06_26 --extract-only  # гейт 2: факты с источниками
+python scripts/summarize.py  27_06_26 --extract-only  # гейт 2: факты с источниками + [HH:MM:SS]
 python scripts/fact_review.py 27_06_26                # лист проверки фактов
 # ... человек правит facts_*.json ...
 python scripts/summarize.py  27_06_26 --summarize-only  # суммаризация из проверенных фактов
@@ -98,7 +98,7 @@ python scripts/summarize.py  27_06_26 --summarize-only  # суммаризаци
   raw_*.txt              # [таймкод] СПИКЕР: текст
   review_*.txt           # сегменты с низкой уверенностью — переслушать точечно
   corrected_*.txt        # после LLM-коррекции имён
-  facts_*.json           # извлечённые факты с источниками
+  facts_*.json           # извлечённые факты: source начинается с [HH:MM:SS] — быстрый переход к аудио
   facts_review.txt       # лист проверки фактов (гейт 2)
   summary_part_N.md      # конспект каждой части
   summary.txt            # финальный конспект
