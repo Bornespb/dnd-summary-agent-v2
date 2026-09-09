@@ -6,6 +6,7 @@
   2. Возможные противоречия (разные статусы/владельцы одного объекта).
   3. Кандидаты в новые имена (имена собственные не из глоссария).
   4. Цитаты фактов, пересекающиеся с низкоуверенными сегментами (review_*.txt).
+  5. Подозрительные факты: имя/число в заявлении, не подтверждённое его source-цитатой.
 
 После проверки поправь facts_*.json, затем: summarize.py <session> --summarize-only
 """
@@ -39,6 +40,26 @@ FACT_SECTIONS = (
     "npcs_mentioned", "decisions_made", "status_changes", "dice_rolls",
 )
 
+# содержательные поля факта («заявление»), которые сверяем с source-цитатой.
+# Поля-атрибуция (actors/name/… ) НЕ сверяем — это не заявления, а метки.
+CLAIM_KEYS = ("description", "context", "decision", "summary")
+
+# частые подлежащие/местоимения, которые капсируются в начале предложения и не являются именами
+SUBJECT_WORDS = {
+    "группа", "партия", "герои", "герой", "персонажи", "персонаж",
+    "игроки", "игрок", "мастер", "он", "она", "они", "мы", "вы", "это", "сам", "сама",
+}
+
+NUM_RE = re.compile(r"\d+")
+
+# имя собственное с внутренними дефисами («Гром-Ур», «Гром-Ура» как единое целое)
+PROPER_RE2 = re.compile(r"[А-ЯЁ][а-яё]*(?:-[А-ЯЁ][а-яё]*)*")
+
+
+def _word_in(text: str, word: str) -> bool:
+    """Слово целиком (по границам букв/цифр), без учёта регистра."""
+    return re.search(rf"(?<![а-яёa-z0-9]){re.escape(word)}(?![а-яёa-z0-9])", text) is not None
+
 
 def glossary_name_set(glossary: dict) -> set[str]:
     names: set[str] = set()
@@ -50,11 +71,62 @@ def glossary_name_set(glossary: dict) -> set[str]:
                 continue
             for key in ("name", "aliases"):
                 v = e.get(key)
-                if isinstance(v, str):
-                    names.add(v.lower())
-                elif isinstance(v, list):
-                    names.update(x.lower() for x in v if isinstance(x, str))
+                vals = v if isinstance(v, list) else [v]
+                for s in vals:
+                    if not isinstance(s, str):
+                        continue
+                    names.add(s.lower())
+                    # компоненты составных имён: «Фала Лефалир» → «фала», «лефалир»;
+                    # «Гром-Ур» → «гром», «ур» — чтобы находить имя по первому слову/осколку
+                    names.update(p.lower() for p in re.split(r"[\s-]+", s) if p)
     return names
+
+
+def _known_stem(tok: str, known: set[str]) -> bool:
+    """Совпадает ли токен с известным именем по 3-буквенной основе (падеж/краткая форма)."""
+    return any(tok[:3] == k[:3] for k in known if len(k) >= 3)
+
+
+def find_suspect_facts(facts: dict, glossary: dict) -> list[str]:
+    """Имена/числа в заявлении факта, не подтверждённые его source-цитатой.
+
+    Детерминированная факт-проверка: у каждой записи есть source (дословная
+    выдержка из транскрипта) и содержательное поле (description/context/decision).
+    Если в содержательном поле есть имя собственное или число, которого нет ни в
+    source, ни в глоссарии, — это кандидат в галлюцинацию экстракции.
+    """
+    known = glossary_name_set(glossary)
+    out: list[str] = []
+    for section, entry, source in iter_fact_strings(facts):
+        if not source:
+            continue
+        src_low = source.lower()
+        attr_tokens: set[str] = set()
+        for k in ("actors", "decided_by", "acquired_by", "name", "enemy", "who", "item", "location"):
+            v = entry.get(k)
+            for tok in (v if isinstance(v, list) else [v]):
+                if isinstance(tok, str):
+                    attr_tokens.update(w.lower() for w in PROPER_RE.findall(tok))
+        for ck in CLAIM_KEYS:
+            text = entry.get(ck)
+            if not isinstance(text, str):
+                continue
+            matches = list(PROPER_RE2.finditer(text))
+            for i, m in enumerate(matches):
+                key = m.group(0).lower()
+                if i == 0 and not text[: m.start()].strip() and key not in known:
+                    continue  # первое слово поля — обычно глагол/подлежащее, не имя
+                if key in known or key in attr_tokens or key in SUBJECT_WORDS:
+                    continue
+                if _known_stem(key, known):
+                    continue
+                if _word_in(src_low, key):
+                    continue
+                out.append(f"- {section}.{ck}: имя «{m.group(0)}» в «{text.strip()[:70]}» — в source его нет")
+            for num in NUM_RE.findall(text):
+                if len(num) >= 2 and not _word_in(src_low, num):
+                    out.append(f"- {section}.{ck}: число «{num}» в «{text.strip()[:70]}» — в source его нет")
+    return out
 
 
 def iter_fact_strings(facts: dict):
@@ -130,6 +202,7 @@ def build_review(session_dir: Path, glossary: dict) -> str:
         unknown: list[str] = []
         contra: list[str] = []
         low: list[str] = []
+        suspect: list[str] = []
 
         # 1. [НЕИЗВЕСТНО] / неуверенные имена
         for section, entry, _source in iter_fact_strings(facts):
@@ -168,10 +241,13 @@ def build_review(session_dir: Path, glossary: dict) -> str:
                 if len(overlap) >= 3:
                     low.append(f"- {section}: {source[:200]}")
 
+        # 5. подозрительные факты: имя/число в заявлении, не подтверждённое source
+        suspect = find_suspect_facts(facts, glossary)
+
         # 3. кандидаты в глоссарий
         collect_candidates(facts, known, candidates)
 
-        if unknown or contra or low:
+        if unknown or contra or low or suspect:
             anything = True
             lines.append(f"## {ff.name}")
         if unknown:
@@ -180,6 +256,9 @@ def build_review(session_dir: Path, glossary: dict) -> str:
         if contra:
             lines.append("### Возможные противоречия")
             lines.extend(contra)
+        if suspect:
+            lines.append("### Подозрительные факты (имя/число не подтверждено source-цитатой)")
+            lines.extend(suspect)
         if low:
             lines.append("### Цитаты из низкоуверенных сегментов")
             lines.extend(low)
